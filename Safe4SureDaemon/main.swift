@@ -17,13 +17,18 @@ startPolicySync(deviceSerial: info.serialNumber)
 
 fetchAndReconcileInstalledApps(deviceSerial: info.serialNumber)
 
+startProtectionWatchdog()
+
 Timer.scheduledTimer(withTimeInterval: 120.0, repeats: true) { _ in
     fetchAndReconcileInstalledApps(deviceSerial: info.serialNumber)
 }
 
+Timer.scheduledTimer(withTimeInterval: 120.0, repeats: true) { _ in
+    fetchAndReconcileEnrollmentApps()
+}
 refreshBrowserBlocklist()
 
-Timer.scheduledTimer(withTimeInterval: 300.0, repeats: true) { _ in   // every 5 minutes
+Timer.scheduledTimer(withTimeInterval: 300.0, repeats: true) { _ in
     refreshBrowserBlocklist()
 }
 

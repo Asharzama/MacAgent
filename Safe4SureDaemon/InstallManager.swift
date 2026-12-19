@@ -14,13 +14,25 @@ struct InstallTask: Codable {
 
 // MARK: - Protect app from deletion
 
-func protectAppFromDeletion(appPath: String) {
+@discardableResult
+func protectAppFromDeletion(appPath: String) -> Bool {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/chflags")
     process.arguments = ["-R", "uchg", appPath]
-    try? process.run()
+    do {
+        try process.run()
+    } catch {
+        appLog("chflags failed to launch for \(appPath): \(error.localizedDescription)")
+        return false
+    }
     process.waitUntilExit()
-    appLog("Applied deletion protection to \(appPath)")
+    let ok = process.terminationStatus == 0
+    if ok {
+        appLog("Applied deletion protection to \(appPath)")
+    } else {
+        appLog("chflags exited with status \(process.terminationStatus) for \(appPath)")
+    }
+    return ok
 }
 
 // MARK: - Unprotect app from deletion
@@ -29,9 +41,47 @@ func unprotectAppForDeletion(appPath: String) {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/chflags")
     process.arguments = ["-R", "nouchg", appPath]
-    try? process.run()
+    do {
+        try process.run()
+    } catch {
+        appLog("chflags failed to launch for \(appPath): \(error.localizedDescription)")
+        return
+    }
     process.waitUntilExit()
     appLog("Removed deletion protection from \(appPath)")
+}
+
+// MARK: - Protection check
+
+/// True if the top-level app bundle carries the user-immutable flag
+/// (which `chflags -R uchg` sets on the bundle directory and everything inside).
+func isAppProtected(appPath: String) -> Bool {
+    var st = stat()
+    guard stat(appPath, &st) == 0 else { return false }
+    return (st.st_flags & UInt32(UF_IMMUTABLE)) != 0
+}
+
+// MARK: - Operations In Flight (keeps the watchdog out of the way)
+
+private let operationsLock = NSLock()
+private var operationsInFlight = Set<String>()   // bundle IDs mid install / update / uninstall
+
+func beginOperation(bundleId: String) {
+    operationsLock.lock()
+    operationsInFlight.insert(bundleId)
+    operationsLock.unlock()
+}
+
+func endOperation(bundleId: String) {
+    operationsLock.lock()
+    operationsInFlight.remove(bundleId)
+    operationsLock.unlock()
+}
+
+private func isOperationInFlight(_ bundleId: String) -> Bool {
+    operationsLock.lock()
+    defer { operationsLock.unlock() }
+    return operationsInFlight.contains(bundleId)
 }
 
 // MARK: - Install Entry Point
@@ -152,6 +202,8 @@ func installFromDMG(dmgPath: String, appName: String, completion: @escaping (Boo
         let destPath = "/Applications/\(appFile)"
 
         if FileManager.default.fileExists(atPath: destPath) {
+            // An existing copy may be protected (uchg); clear it so it can be replaced.
+            unprotectAppForDeletion(appPath: destPath)
             try FileManager.default.removeItem(atPath: destPath)
         }
         try FileManager.default.copyItem(atPath: sourcePath, toPath: destPath)
@@ -178,7 +230,17 @@ func unmountDMG(mountPoint: String) {
 
 // MARK: - Uninstall
 
+/// Public entry point: marks the bundle as "operation in flight" so the
+/// protection watchdog doesn't re-protect it between unprotect and delete.
 func uninstallApp(bundleId: String, completion: @escaping (Bool, String) -> Void) {
+    beginOperation(bundleId: bundleId)
+    performUninstall(bundleId: bundleId) { ok, msg in
+        endOperation(bundleId: bundleId)
+        completion(ok, msg)
+    }
+}
+
+private func performUninstall(bundleId: String, completion: @escaping (Bool, String) -> Void) {
     guard let appPath = findAppPath(forBundleId: bundleId) else {
         completion(false, "App not found for bundle ID: \(bundleId)")
         return
@@ -190,7 +252,7 @@ func uninstallApp(bundleId: String, completion: @escaping (Bool, String) -> Void
     }
 
     unprotectAppForDeletion(appPath: appPath)
-    
+
     for app in NSWorkspace.shared.runningApplications where app.bundleIdentifier == bundleId {
         app.forceTerminate()
     }
@@ -219,6 +281,36 @@ func findAppPath(forBundleId bundleId: String) -> String? {
         }
     }
     return nil
+}
+
+// MARK: - Installed Version Lookup (used by enrollment-file reconcile below)
+
+func getInstalledVersion(forBundleId bundleId: String) -> String? {
+    guard let appPath = findAppPath(forBundleId: bundleId),
+          let bundle = Bundle(path: appPath) else {
+        return nil
+    }
+    return bundle.infoDictionary?["CFBundleShortVersionString"] as? String
+}
+
+// Falls back to string inequality if either version isn't in that shape.
+func isVersion(_ candidate: String, newerThan installed: String) -> Bool {
+    let candidateParts = candidate.split(separator: ".").compactMap { Int($0) }
+    let installedParts = installed.split(separator: ".").compactMap { Int($0) }
+
+    guard !candidateParts.isEmpty, !installedParts.isEmpty else {
+        return candidate != installed
+    }
+
+    let maxCount = max(candidateParts.count, installedParts.count)
+    for i in 0..<maxCount {
+        let c = i < candidateParts.count ? candidateParts[i] : 0
+        let inst = i < installedParts.count ? installedParts[i] : 0
+        if c != inst {
+            return c > inst
+        }
+    }
+    return false
 }
 
 // MARK: - Response Models for Install Catalog API
@@ -278,15 +370,19 @@ func fetchAndReconcileInstalledApps(deviceSerial: String) {
                 fileType: entry.FileType.lowercased()
             )
 
+            beginOperation(bundleId: entry.bundleId)
             downloadAndInstall(task: task) { success, message in
+                defer { endOperation(bundleId: entry.bundleId) }
                 appLog("Install result for \(entry.displayName): \(success ? "success" : "failed") — \(message)")
-                
+
                 if success {
-                        recordManagedApp(bundleId: entry.bundleId)
-                        if let appPath = findAppPath(forBundleId: entry.bundleId) {
-                            protectAppFromDeletion(appPath: appPath)
-                        }
+                    recordManagedApp(bundleId: entry.bundleId)
+                    if let appPath = findAppPath(forBundleId: entry.bundleId) {
+                        protectAppFromDeletion(appPath: appPath)
+                    } else {
+                        appLog("Warning: install reported success but couldn't locate app path for \(entry.bundleId)")
                     }
+                }
             }
         }
 
@@ -298,20 +394,37 @@ func fetchAndReconcileInstalledApps(deviceSerial: String) {
 // MARK: - Managed Apps Tracking
 
 private let managedAppsCacheURL = URL(fileURLWithPath: "/Library/Application Support/Safe4Sure/managed_apps.json")
+private let managedAppsLock = NSLock()   // read-modify-write is called from multiple URLSession callbacks
 
 func recordManagedApp(bundleId: String) {
-    var managed = loadManagedApps()
+    managedAppsLock.lock()
+    defer { managedAppsLock.unlock() }
+    var managed = readManagedAppsUnlocked()
     managed.insert(bundleId)
-    saveManagedApps(managed)
+    writeManagedAppsUnlocked(managed)
 }
 
 func removeManagedApp(bundleId: String) {
-    var managed = loadManagedApps()
+    managedAppsLock.lock()
+    defer { managedAppsLock.unlock() }
+    var managed = readManagedAppsUnlocked()
     managed.remove(bundleId)
-    saveManagedApps(managed)
+    writeManagedAppsUnlocked(managed)
 }
 
 func loadManagedApps() -> Set<String> {
+    managedAppsLock.lock()
+    defer { managedAppsLock.unlock() }
+    return readManagedAppsUnlocked()
+}
+
+func saveManagedApps(_ apps: Set<String>) {
+    managedAppsLock.lock()
+    defer { managedAppsLock.unlock() }
+    writeManagedAppsUnlocked(apps)
+}
+
+private func readManagedAppsUnlocked() -> Set<String> {
     guard let data = try? Data(contentsOf: managedAppsCacheURL),
           let list = try? JSONDecoder().decode([String].self, from: data) else {
         return []
@@ -319,22 +432,26 @@ func loadManagedApps() -> Set<String> {
     return Set(list)
 }
 
-func saveManagedApps(_ apps: Set<String>) {
+private func writeManagedAppsUnlocked(_ apps: Set<String>) {
     do {
         try FileManager.default.createDirectory(
             at: managedAppsCacheURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
         let data = try JSONEncoder().encode(Array(apps))
-        try data.write(to: managedAppsCacheURL)
+        try data.write(to: managedAppsCacheURL, options: .atomic)
     } catch {
         appLog("Failed to save managed apps list: \(error.localizedDescription)")
     }
 }
 
 func reconcileUninstalls(desiredBundleIds: Set<String>) {
-    let managedApps = loadManagedApps()
-    let toRemove = managedApps.subtracting(desiredBundleIds)
+    // Enrollment apps are managed via the enrollment-file API, not the install catalog,
+    // so they must never be treated as "no longer desired".
+    let enrollmentIds = Set(enrollmentAppCatalog.values.map { $0.bundleId })
+    let toRemove = loadManagedApps()
+        .subtracting(desiredBundleIds)
+        .subtracting(enrollmentIds)
 
     for bundleId in toRemove {
         uninstallApp(bundleId: bundleId) { success, message in
@@ -343,5 +460,203 @@ func reconcileUninstalls(desiredBundleIds: Set<String>) {
                 removeManagedApp(bundleId: bundleId)
             }
         }
+    }
+}
+
+// MARK: - Enrollment-File App Catalog
+
+struct EnrollmentAppMeta {
+    let bundleId: String
+    let displayName: String
+}
+
+let enrollmentAppCatalog: [String: EnrollmentAppMeta] = [
+    "SafeBrowser": EnrollmentAppMeta(bundleId: "com.safe4sure.safebrowser", displayName: "Safe4Sure Browser"),
+    "Safe4sure":   EnrollmentAppMeta(bundleId: "com.safe4sure.Safe4sureAgent", displayName: "Safe4Sure Child Safety"),
+    "Childsafety": EnrollmentAppMeta(bundleId: "com.safe4sure.childsafety", displayName: "Childsafety")
+]
+
+// MARK: - Response Models for Enrollment-File API
+
+struct EnrollmentFileResponse: Codable {
+    let status: String
+    let message: String
+    let result: EnrollmentFileResult
+}
+
+struct EnrollmentFileResult: Codable {
+    let totalRecords: Int
+    let totalPages: Int?
+    let currentPage: Int
+    let limit: Int
+    let offset: Int
+    let data: [EnrollmentFileEntry]
+}
+
+struct EnrollmentFileEntry: Codable {
+    let Id: Int
+    let AttachmentUrl: String
+    let Version: String
+    let TimeStamp: String
+    let ApplicationType: String
+}
+
+// MARK: - Fetch & Reconcile (enrollment-file apps: install + protect)
+
+func fetchAndReconcileEnrollmentApps() {
+    fetchAllEnrollmentFileEntries { entries in
+        guard !entries.isEmpty else {
+            appLog("No enrollment file entries returned")
+            return
+        }
+
+        for entry in entries {
+            guard let meta = enrollmentAppCatalog[entry.ApplicationType] else {
+                appLog("Unknown ApplicationType '\(entry.ApplicationType)' — no bundleId mapping, skipping")
+                continue
+            }
+            reconcileEnrollmentApp(entry: entry, meta: meta)
+        }
+    }
+}
+
+private func fetchAllEnrollmentFileEntries(completion: @escaping ([EnrollmentFileEntry]) -> Void) {
+    fetchEnrollmentFilePage(offset: 0, limit: 10, accumulated: [], completion: completion)
+}
+
+private func fetchEnrollmentFilePage(
+    offset: Int,
+    limit: Int,
+    accumulated: [EnrollmentFileEntry],
+    completion: @escaping ([EnrollmentFileEntry]) -> Void
+) {
+    let urlString = "https://iosbackend.safe4sure.ai/api/v1/mac/enrollment-file?limit=\(limit)&offset=\(offset)"
+    guard let url = URL(string: urlString) else {
+        completion(accumulated)
+        return
+    }
+
+    var request = URLRequest(url: url)
+    request.httpMethod = "GET"
+    request.setValue("*/*", forHTTPHeaderField: "Accept")
+
+    URLSession.shared.dataTask(with: request) { data, response, error in
+        if let error = error {
+            appLog("Enrollment file fetch failed: \(error.localizedDescription)")
+            completion(accumulated)
+            return
+        }
+        guard let data = data,
+              let decoded = try? JSONDecoder().decode(EnrollmentFileResponse.self, from: data),
+              decoded.status == "success" else {
+            appLog("Enrollment file response malformed")
+            completion(accumulated)
+            return
+        }
+
+        let newAccumulated = accumulated + decoded.result.data
+
+        let fetchedSoFar = offset + decoded.result.data.count
+        if fetchedSoFar < decoded.result.totalRecords && !decoded.result.data.isEmpty {
+            fetchEnrollmentFilePage(offset: fetchedSoFar, limit: limit, accumulated: newAccumulated, completion: completion)
+        } else {
+            completion(newAccumulated)
+        }
+    }.resume()
+}
+
+private func reconcileEnrollmentApp(entry: EnrollmentFileEntry, meta: EnrollmentAppMeta) {
+    let installedVersion = getInstalledVersion(forBundleId: meta.bundleId)
+
+    if installedVersion == nil {
+        appLog("\(meta.displayName) not installed — installing version \(entry.Version)")
+        installEnrollmentApp(entry: entry, meta: meta)
+    } else if let installedVersion = installedVersion, isVersion(entry.Version, newerThan: installedVersion) {
+        appLog("\(meta.displayName) outdated (\(installedVersion) → \(entry.Version)) — unprotecting and reinstalling")
+        // Mark in flight BEFORE unprotecting so the watchdog doesn't re-protect mid-update.
+        // installEnrollmentApp's completion calls endOperation.
+        beginOperation(bundleId: meta.bundleId)
+        if let appPath = findAppPath(forBundleId: meta.bundleId) {
+            unprotectAppForDeletion(appPath: appPath)
+        }
+        installEnrollmentApp(entry: entry, meta: meta)
+    } else {
+        // Already installed and current — make sure protection is still applied
+        if let appPath = findAppPath(forBundleId: meta.bundleId), !isAppProtected(appPath: appPath) {
+            protectAppFromDeletion(appPath: appPath)
+        }
+    }
+}
+
+private func installEnrollmentApp(entry: EnrollmentFileEntry, meta: EnrollmentAppMeta) {
+    let task = InstallTask(
+        taskId: "enrollment-\(entry.Id)",
+        appName: meta.displayName,
+        downloadURL: entry.AttachmentUrl,
+        expectedBundleId: meta.bundleId,
+        fileType: "pkg"
+    )
+
+    beginOperation(bundleId: meta.bundleId)
+    downloadAndInstall(task: task) { success, message in
+        defer { endOperation(bundleId: meta.bundleId) }
+        appLog("Enrollment app install result for \(meta.displayName): \(success ? "success" : "failed") — \(message)")
+
+        if success {
+            recordManagedApp(bundleId: meta.bundleId)
+            if let appPath = findAppPath(forBundleId: meta.bundleId) {
+                protectAppFromDeletion(appPath: appPath)
+            } else {
+                appLog("Warning: install reported success but couldn't locate app path for \(meta.bundleId)")
+            }
+        }
+    }
+}
+
+// MARK: - Protection Watchdog (re-protects managed + enrollment apps every 10s)
+
+private let protectionQueue = DispatchQueue(label: "ai.safe4sure.protection-watchdog")
+private var cachedAppPaths: [String: String] = [:]   // only touched on protectionQueue
+private var protectionTimer: Timer?                   // only touched on the main thread
+private var protectionDispatchTimer: DispatchSourceTimer? 
+
+/// Cheap path lookup: reuse the cached path while it still holds the right bundle,
+/// otherwise rescan /Applications.
+private func resolveAppPath(_ bundleId: String) -> String? {
+    if let cached = cachedAppPaths[bundleId],
+       Bundle(path: cached)?.bundleIdentifier == bundleId {
+        return cached
+    }
+    cachedAppPaths[bundleId] = nil
+    if let found = findAppPath(forBundleId: bundleId) {
+        cachedAppPaths[bundleId] = found
+        return found
+    }
+    return nil
+}
+
+private func enforceProtection() {
+    let enrollmentIds = enrollmentAppCatalog.values.map { $0.bundleId }
+    let watched = loadManagedApps().union(enrollmentIds)
+
+    for bundleId in watched {
+        if isOperationInFlight(bundleId) { continue }                    // don't fight an install/update/uninstall
+        guard let appPath = resolveAppPath(bundleId) else { continue }   // not installed (yet)
+        if !isAppProtected(appPath: appPath) {
+            appLog("Watchdog: \(bundleId) unprotected, re-protecting \(appPath)")
+            protectAppFromDeletion(appPath: appPath)
+        }
+    }
+}
+
+func startProtectionWatchdog() {
+    protectionQueue.async {
+        protectionDispatchTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: protectionQueue)
+        timer.schedule(deadline: .now(), repeating: 10.0)
+        timer.setEventHandler { enforceProtection() }
+        timer.resume()
+        protectionDispatchTimer = timer
+        appLog("Watchdog started")
     }
 }

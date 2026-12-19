@@ -31,6 +31,15 @@ func startUsageReporting(deviceSerial: String) {
             return
         }
 
+        Task { @MainActor in
+            startUsageReporting(userInfo: userInfo)
+        }
+    }
+}
+
+func startUsageReporting(userInfo: CachedUserInfo) {
+
+    DispatchQueue.main.async {
         Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { _ in
 
             let usageEntries = AppUsageTracker.shared.flushUsage()

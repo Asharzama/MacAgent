@@ -19,6 +19,9 @@ final class AppUsageTracker {
 
     private let queue = DispatchQueue(label: "com.safe4sure.usagetracker")
     private var isRunning = false
+    private static let ignoredBundleIDs: Set<String> = [
+        "com.apple.loginwindow"
+    ]
 
     private init() {}
 
@@ -65,6 +68,7 @@ final class AppUsageTracker {
     }
 
     private func beginSession(bundleID: String, appName: String) {
+        guard !Self.ignoredBundleIDs.contains(bundleID) else { return }
         queue.sync {
             currentBundleID = bundleID
             currentAppName = appName

@@ -3,78 +3,96 @@ import Foundation
 struct DeviceUnenrollmentResponse: Codable {
     let status: String
     let message: String
-    let result: DeviceUnenrollmentResult
+    let result: DeviceUnenrollmentResult?
 }
 
 struct DeviceUnenrollmentResult: Codable {
     let Id: Int
     let SerialNumber: String
-    let DeviceId: Int
     let IsUnEnroller: Bool
     let TimeStamp: String
     let RequestedByUserId: String
     let UnEnrollDate: String
 }
 
-private var unenrollmentInProgress = false
-private let unenrollmentLock = NSLock()
+var unenrollmentInProgress = false
+let unenrollmentLock = NSLock()
 
 func checkEnrollmentStatus(deviceSerial: String) {
     unenrollmentLock.lock()
-    if unenrollmentInProgress {
-        unenrollmentLock.unlock()
-        return
-    }
+    let alreadyRunning = unenrollmentInProgress
     unenrollmentLock.unlock()
+    if alreadyRunning { return }
 
-    let urlString = "https://iosbackend.safe4sure.ai/api/v1/mac/device-unenrollment/\(deviceSerial)"
-    guard let url = URL(string: urlString) else { return }
+    let baseURL = "https://iosbackend.safe4sure.ai/api/v1/mac/device-unenrollment"
+    guard let url = URL(string: baseURL)?.appendingPathComponent(deviceSerial) else { return }
 
     var request = URLRequest(url: url)
     request.httpMethod = "GET"
-    request.setValue("*/*", forHTTPHeaderField: "Accept")
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    request.cachePolicy = .reloadIgnoringLocalCacheData
 
     URLSession.shared.dataTask(with: request) { data, response, error in
         if let error = error {
             appLog("Enrollment status check failed: \(error.localizedDescription)")
             return
         }
-        guard let data = data,
-              let decoded = try? JSONDecoder().decode(DeviceUnenrollmentResponse.self, from: data),
-              decoded.status == "success" else {
-            appLog("Enrollment status response malformed")
+
+        let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+        let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? "<no body>"
+        appLog("Enrollment status HTTP \(code): \(body)") // temporary, remove after debugging
+
+        guard code == 200, let data = data else {
+            appLog("Enrollment status: unexpected HTTP \(code)")
             return
         }
 
-        let result = decoded.result
+        let decoded: DeviceUnenrollmentResponse
+        do {
+            decoded = try JSONDecoder().decode(DeviceUnenrollmentResponse.self, from: data)
+        } catch {
+            appLog("Enrollment status decode error: \(error)")
+            return
+        }
+
+        guard decoded.status == "success" else {
+            appLog("Enrollment status: status=\(decoded.status)")
+            return
+        }
+
+        // Requires `result` to be Optional in DeviceUnenrollmentResponse
+        guard let result = decoded.result else {
+            appLog("No unenrollment pending")
+            return
+        }
 
         guard result.SerialNumber == deviceSerial else {
             appLog("Enrollment status serial mismatch — ignoring response")
             return
         }
 
-        if result.IsUnEnroller {
-            unenrollmentLock.lock()
-            if unenrollmentInProgress {
-                unenrollmentLock.unlock()
-                return
-            }
-            unenrollmentInProgress = true
-            unenrollmentLock.unlock()
+        guard result.IsUnEnroller else { return }
 
-            appLog("Unenroll requested by backend (recordId=\(result.Id), deviceId=\(result.DeviceId), requestedBy=\(result.RequestedByUserId)) — starting self-removal")
-            performFullUnenrollment(deviceSerial: deviceSerial) { success in
-                appLog("Unenrollment completed with success=\(success)")
-                if !success {
-                    unenrollmentLock.lock()
-                    unenrollmentInProgress = false
-                    unenrollmentLock.unlock()
-                }
+        unenrollmentLock.lock()
+        if unenrollmentInProgress {
+            unenrollmentLock.unlock()
+            return
+        }
+        unenrollmentInProgress = true
+        unenrollmentLock.unlock()
+
+        appLog("Unenroll requested by backend (recordId=\(result.Id), requestedBy=\(result.RequestedByUserId)) — starting self-removal")
+
+        performFullUnenrollment(deviceSerial: deviceSerial) { success in
+            appLog("Unenrollment completed with success=\(success)")
+            if !success {
+                unenrollmentLock.lock()
+                unenrollmentInProgress = false
+                unenrollmentLock.unlock()
             }
         }
     }.resume()
 }
-
 // Deleting the unenrollment record
 func deleteUnenrollmentRecord(deviceSerial: String, completion: @escaping (Bool) -> Void) {
     let urlString = "https://iosbackend.safe4sure.ai/api/v1/mac/device-unenrollment/\(deviceSerial)"
