@@ -334,9 +334,33 @@ struct InstallCatalogEntry: Codable {
 // MARK: - Fetch & Reconcile
 
 func fetchAndReconcileInstalledApps(deviceSerial: String) {
-    let urlString = "https://iosbackend.safe4sure.ai/api/v1/mac/install/GetInstalledAppsBySerialNumber/\(deviceSerial)"
+    let scheduledAppsURL = "https://iosbackend.safe4sure.ai/api/v1/mac/install/GetTTInstalledAppsBySerialNumber/\(deviceSerial)"
+    let installedAppsURL = "https://iosbackend.safe4sure.ai/api/v1/mac/install/GetInstalledAppsBySerialNumber/\(deviceSerial)"
+
+    fetchInstallCatalog(from: scheduledAppsURL, apiName: "Scheduled install list") { scheduledApps in
+        fetchInstallCatalog(from: installedAppsURL, apiName: "Install list") { installedApps in
+            guard let scheduledApps = scheduledApps, let installedApps = installedApps else {
+                appLog("Install list sync incomplete; skipping reconciliation")
+                return
+            }
+
+            var seenBundleIds = Set<String>()
+            let entries = (scheduledApps + installedApps).filter {
+                seenBundleIds.insert($0.bundleId).inserted
+            }
+            reconcileInstalledApps(entries)
+        }
+    }
+}
+
+private func fetchInstallCatalog(
+    from urlString: String,
+    apiName: String,
+    completion: @escaping ([InstallCatalogEntry]?) -> Void
+) {
     guard let url = URL(string: urlString) else {
-        appLog("Invalid install list URL")
+        appLog("\(apiName): invalid URL")
+        completion(nil)
         return
     }
 
@@ -346,49 +370,71 @@ func fetchAndReconcileInstalledApps(deviceSerial: String) {
 
     URLSession.shared.dataTask(with: request) { data, response, error in
         if let error = error {
-            appLog("Install list fetch failed: \(error.localizedDescription)")
-            return
-        }
-        guard let data = data,
-              let decoded = try? JSONDecoder().decode(InstalledAppsResponse.self, from: data),
-              decoded.status == "success" else {
-            appLog("Install list response malformed or unsuccessful")
+            appLog("\(apiName) fetch failed: \(error.localizedDescription)")
+            completion(nil)
             return
         }
 
-        let desiredBundleIds = Set(decoded.result.map { $0.bundleId })
+        guard let httpResponse = response as? HTTPURLResponse,
+              (200...299).contains(httpResponse.statusCode) else {
+            appLog("\(apiName) returned an invalid response or unsuccessful HTTP status")
+            completion(nil)
+            return
+        }
 
-        for entry in decoded.result {
-            let alreadyPresent = (findAppPath(forBundleId: entry.bundleId) != nil)
-            guard !alreadyPresent else { continue }
+        guard let data = data else {
+            appLog("\(apiName) fetch returned no data")
+            completion(nil)
+            return
+        }
 
-            let task = InstallTask(
-                taskId: "install-\(entry.id)",
-                appName: entry.displayName,
-                downloadURL: entry.Url,
-                expectedBundleId: entry.bundleId,
-                fileType: entry.FileType.lowercased()
-            )
+        do {
+            let decoded = try JSONDecoder().decode(InstalledAppsResponse.self, from: data)
+            guard decoded.status == "success" else {
+                appLog("\(apiName) returned non-success status: \(decoded.status)")
+                completion(nil)
+                return
+            }
+            completion(decoded.result)
+        } catch {
+            appLog("\(apiName) response malformed: \(error.localizedDescription)")
+            completion(nil)
+        }
+    }.resume()
+}
 
-            beginOperation(bundleId: entry.bundleId)
-            downloadAndInstall(task: task) { success, message in
-                defer { endOperation(bundleId: entry.bundleId) }
-                appLog("Install result for \(entry.displayName): \(success ? "success" : "failed") — \(message)")
+private func reconcileInstalledApps(_ entries: [InstallCatalogEntry]) {
+    let desiredBundleIds = Set(entries.map { $0.bundleId })
 
-                if success {
-                    recordManagedApp(bundleId: entry.bundleId)
-                    if let appPath = findAppPath(forBundleId: entry.bundleId) {
-                        protectAppFromDeletion(appPath: appPath)
-                    } else {
-                        appLog("Warning: install reported success but couldn't locate app path for \(entry.bundleId)")
-                    }
+    for entry in entries {
+        let alreadyPresent = (findAppPath(forBundleId: entry.bundleId) != nil)
+        guard !alreadyPresent else { continue }
+
+        let task = InstallTask(
+            taskId: "install-\(entry.id)",
+            appName: entry.displayName,
+            downloadURL: entry.Url,
+            expectedBundleId: entry.bundleId,
+            fileType: entry.FileType.lowercased()
+        )
+
+        beginOperation(bundleId: entry.bundleId)
+        downloadAndInstall(task: task) { success, message in
+            defer { endOperation(bundleId: entry.bundleId) }
+            appLog("Install result for \(entry.displayName): \(success ? "success" : "failed") — \(message)")
+
+            if success {
+                recordManagedApp(bundleId: entry.bundleId)
+                if let appPath = findAppPath(forBundleId: entry.bundleId) {
+                    protectAppFromDeletion(appPath: appPath)
+                } else {
+                    appLog("Warning: install reported success but couldn't locate app path for \(entry.bundleId)")
                 }
             }
         }
+    }
 
-        reconcileUninstalls(desiredBundleIds: desiredBundleIds)
-
-    }.resume()
+    reconcileUninstalls(desiredBundleIds: desiredBundleIds)
 }
 
 // MARK: - Managed Apps Tracking

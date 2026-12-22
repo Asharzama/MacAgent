@@ -110,6 +110,14 @@ private func spawnCleanup(appPaths: [String]) -> Bool {
     sleep 2
     /bin/launchctl bootout system/com.safe4sure.Safe4sureAgent.daemon
     sleep 2
+    /usr/bin/chflags -R nouchg,noschg \
+        "/Library/LaunchDaemons/com.safe4sure.agent.plist" \
+        "/Library/Application Support/Safe4Sure" \
+        "/Library/Logs/Safe4SureAgent.log" \
+        "/var/root/Library/HTTPStorages/Safe4SureDaemon.binarycookies" \
+        "/var/root/Library/HTTPStorages/Safe4SureDaemon" \
+        "/var/root/Library/Caches/Safe4SureDaemon" 2>/dev/null || true
+    /bin/rm -f "/Library/LaunchDaemons/com.safe4sure.agent.plist"
     for app in "$@"; do
         /usr/bin/pkill -f "$app/Contents/MacOS/"
         /usr/bin/chflags -R nouchg,noschg "$app"
@@ -117,6 +125,11 @@ private func spawnCleanup(appPaths: [String]) -> Bool {
         [ -e "$app" ] && echo "FAILED to remove $app"
     done
     /bin/rm -rf "/Library/Application Support/Safe4Sure"
+    /bin/rm -f "/Library/Logs/Safe4SureAgent.log"
+    /bin/rm -rf \
+        "/var/root/Library/HTTPStorages/Safe4SureDaemon.binarycookies" \
+        "/var/root/Library/HTTPStorages/Safe4SureDaemon" \
+        "/var/root/Library/Caches/Safe4SureDaemon"
     for userHome in /Users/*; do
         [ -d "$userHome/Library/Preferences" ] || continue
         userName=$(/usr/bin/basename "$userHome")

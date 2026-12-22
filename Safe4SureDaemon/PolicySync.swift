@@ -16,10 +16,34 @@ struct BlockedAppEntry: Codable {
 }
 // method to fetch block list for device
 func fetchBlocklist(deviceSerial: String) {
-    let urlString = "https://iosbackend.safe4sure.ai/api/v1/mac/blockUnblock/GetBlockedAppsBySerialNumber/\(deviceSerial)"
+    let scheduledAppsURL = "https://iosbackend.safe4sure.ai/api/v1/mac/blockUnblock/GetTTBlockedAppsBySerialNumber/\(deviceSerial)"
+    let blockedAppsURL = "https://iosbackend.safe4sure.ai/api/v1/mac/blockUnblock/GetBlockedAppsBySerialNumber/\(deviceSerial)"
 
+    fetchBlockedApps(from: scheduledAppsURL, apiName: "Scheduled blocklist") { scheduledApps in
+        fetchBlockedApps(from: blockedAppsURL, apiName: "Blocklist") { blockedApps in
+            guard let scheduledApps = scheduledApps, let blockedApps = blockedApps else {
+                appLog("Blocklist sync incomplete (keeping cached list)")
+                return
+            }
+
+            let blockedBundleIDs = Set(
+                (scheduledApps + blockedApps).map { $0.bundleId }
+            )
+
+            BlocklistManager.shared.update(with: blockedBundleIDs)
+            appLog("Blocklist synced: \(blockedBundleIDs.count) apps blocked")
+        }
+    }
+}
+
+private func fetchBlockedApps(
+    from urlString: String,
+    apiName: String,
+    completion: @escaping ([BlockedAppEntry]?) -> Void
+) {
     guard let url = URL(string: urlString) else {
-        appLog("Invalid blocklist URL")
+        appLog("\(apiName): invalid URL")
+        completion(nil)
         return
     }
 
@@ -28,52 +52,42 @@ func fetchBlocklist(deviceSerial: String) {
     request.setValue("*/*", forHTTPHeaderField: "Accept")
 
     URLSession.shared.dataTask(with: request) { data, response, error in
-
         if let error = error {
-            appLog("Blocklist fetch failed (keeping cached list): \(error.localizedDescription)")
+            appLog("\(apiName) fetch failed: \(error.localizedDescription)")
+            completion(nil)
             return
         }
 
         guard let httpResponse = response as? HTTPURLResponse else {
-            appLog("Invalid blocklist response")
+            appLog("\(apiName): invalid response")
+            completion(nil)
             return
         }
 
         guard (200...299).contains(httpResponse.statusCode) else {
-            appLog("Blocklist API returned HTTP status: \(httpResponse.statusCode)")
+            appLog("\(apiName) API returned HTTP status: \(httpResponse.statusCode)")
+            completion(nil)
             return
         }
 
         guard let data = data else {
-            appLog("Blocklist fetch returned no data")
+            appLog("\(apiName) fetch returned no data")
+            completion(nil)
             return
         }
 
         do {
-            let decoded = try JSONDecoder().decode(
-                BlockedAppsResponse.self,
-                from: data
-            )
-
+            let decoded = try JSONDecoder().decode(BlockedAppsResponse.self, from: data)
             guard decoded.status.lowercased() == "success" else {
-                appLog("Blocklist API returned non-success status: \(decoded.status)")
+                appLog("\(apiName) API returned non-success status: \(decoded.status)")
+                completion(nil)
                 return
             }
-
-            let blockedBundleIDs = Set(
-                decoded.result.map { $0.bundleId }
-            )
-
-            BlocklistManager.shared.update(
-                with: blockedBundleIDs
-            )
-
-            appLog("Blocklist synced: \(blockedBundleIDs.count) apps blocked")
-
+            completion(decoded.result)
         } catch {
-            appLog("Blocklist response malformed: \(error.localizedDescription)")
+            appLog("\(apiName) response malformed: \(error.localizedDescription)")
+            completion(nil)
         }
-
     }.resume()
 }
 
