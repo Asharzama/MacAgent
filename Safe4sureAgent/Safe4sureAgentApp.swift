@@ -5,6 +5,8 @@ import os.log
 @main
 struct Safe4sureAgentApp: App {
     init() {
+        UserManager.shared.clearCachedUserInfoOnFirstLaunch()
+
         do {
             try SMAppService.mainApp.register()
         } catch {

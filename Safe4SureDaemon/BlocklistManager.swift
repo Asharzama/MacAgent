@@ -15,7 +15,8 @@ final class BlocklistManager {
     ]
     
     private let allowlistedBundleIDs: Set<String> = [
-            "com.safe4sure.SafeBrowser"
+        "com.safe4sure.SafeBrowser",
+        "com.safe4sure.safebrowser"
     ]
     
     private var dynamicBlockedBundleIDs: Set<String> = []

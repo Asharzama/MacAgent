@@ -22,6 +22,18 @@ final class UserManager {
 
     private let userIdKey = "Safe4SureUserId"
     private let deviceIdKey = "Safe4SureDeviceId"
+    private let didClearCachedUserInfoOnFirstLaunchKey = "Safe4SureDidClearCachedUserInfoOnFirstLaunch"
+
+    func clearCachedUserInfoOnFirstLaunch() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: didClearCachedUserInfoOnFirstLaunchKey) else {
+            return
+        }
+
+        defaults.removeObject(forKey: userIdKey)
+        defaults.removeObject(forKey: deviceIdKey)
+        defaults.set(true, forKey: didClearCachedUserInfoOnFirstLaunchKey)
+    }
 
     var cachedUserInfo: CachedUserInfo? {
 

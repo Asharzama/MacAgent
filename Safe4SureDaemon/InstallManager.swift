@@ -146,10 +146,9 @@ func installFromPKG(pkgPath: String, appName: String, completion: @escaping (Boo
 
     do {
         try process.run()
-        process.waitUntilExit()
-
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         let output = String(data: data, encoding: .utf8) ?? ""
+        process.waitUntilExit()
 
         try? FileManager.default.removeItem(atPath: pkgPath)
 
