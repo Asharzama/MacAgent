@@ -42,10 +42,12 @@ func startUsageReporting(userInfo: CachedUserInfo) {
     DispatchQueue.main.async {
         Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { _ in
 
-            let usageEntries = AppUsageTracker.shared.flushUsage()
+            let usageEntries = AppUsageTracker.shared.currentSnapshot()
             guard !usageEntries.isEmpty else { return }
 
-            let nowISO = ISO8601DateFormatter().string(from: Date())
+            let dateFormatter = ISO8601DateFormatter()
+            dateFormatter.timeZone = .current
+            let nowISO = dateFormatter.string(from: Date())
 
             for entry in usageEntries {
 

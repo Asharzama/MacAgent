@@ -137,9 +137,13 @@ private func spawnCleanup(appPaths: [String]) -> Bool {
         /bin/launchctl asuser "$uid" /usr/bin/defaults delete com.safe4sure.Safe4sureAgent Safe4SureUserId 2>/dev/null || true
         /bin/launchctl asuser "$uid" /usr/bin/defaults delete com.safe4sure.Safe4sureAgent Safe4SureDeviceId 2>/dev/null || true
         /bin/launchctl asuser "$uid" /usr/bin/defaults delete com.safe4sure.Safe4sureAgent 2>/dev/null || true
+        /bin/launchctl asuser "$uid" /usr/bin/defaults delete com.safe4sure.childsafety 2>/dev/null || true
+        /bin/launchctl asuser "$uid" /usr/bin/defaults delete com.safe4sure.safebrowser 2>/dev/null || true
         /bin/rm -f "$userHome/Library/Preferences/com.safe4sure.Safe4sureAgent.plist" "$userHome/Library/Preferences/com.safe4sure.safe4sureagent.plist"
     done
     /usr/bin/defaults delete com.safe4sure.Safe4sureAgent 2>/dev/null || true
+    /usr/bin/defaults delete com.safe4sure.childsafety 2>/dev/null || true
+    /usr/bin/defaults delete com.safe4sure.safebrowser 2>/dev/null || true
     /bin/rm -f /Library/Preferences/com.safe4sure.Safe4sureAgent.plist /var/root/Library/Preferences/com.safe4sure.Safe4sureAgent.plist
     echo "Cleanup finished"
     """

@@ -131,11 +131,14 @@ func reportDeviceInfo(_ info: MacDeviceInfo) {
         return
     }
 
+    let dateFormatter = ISO8601DateFormatter()
+    dateFormatter.timeZone = .current
+
     let payload = DevicePatchPayload(
         serial_number: info.serialNumber,
         udid: info.hardwareUUID,
         enrollment_status: true,
-        last_seen: ISO8601DateFormatter().string(from: Date()),
+        last_seen: dateFormatter.string(from: Date()),
         MetaData: metadataString
     )
 

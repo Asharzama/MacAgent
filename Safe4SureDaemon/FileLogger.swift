@@ -16,7 +16,9 @@ final class FileLogger {
         queue.async {
             self.rotateIfNeeded()
 
-            let timestamp = ISO8601DateFormatter().string(from: Date())
+            let dateFormatter = ISO8601DateFormatter()
+            dateFormatter.timeZone = .current
+            let timestamp = dateFormatter.string(from: Date())
             let line = "[\(timestamp)] \(message)\n"
 
             guard let data = line.data(using: .utf8) else { return }
