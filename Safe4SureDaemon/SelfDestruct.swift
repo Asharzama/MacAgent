@@ -2,7 +2,6 @@ import Foundation
 import Darwin
 
 private let agentAppPath = "/Applications/Safe4sureAgent.app"
-private let installListBaseURL = "https://iosbackend.safe4sure.ai/api/v1/mac/install/GetInstalledAppsBySerialNumber"
 
 // MARK: - Unenrollment
 
@@ -39,13 +38,10 @@ func performFullUnenrollment(deviceSerial: String, completion: @escaping (Bool) 
 
 // MARK: - App list
 
-private func locallyRecordedBundleIds() -> [String] {
-    // TODO: return the IDs saved by recordManagedApp
-    return []
-}
-
 private func collectManagedAppPaths(deviceSerial: String, completion: @escaping ([String]?) -> Void) {
-    guard let url = URL(string: installListBaseURL)?.appendingPathComponent(deviceSerial) else {
+    guard let url = ConfigurationManager.apiURL(
+        path: "mac/install/GetInstalledAppsBySerialNumber/\(deviceSerial)"
+    ) else {
         completion(nil)
         return
     }
@@ -81,20 +77,23 @@ private func collectManagedAppPaths(deviceSerial: String, completion: @escaping 
 
         var ids = Set(enrollmentAppCatalog.values.map { $0.bundleId })
         ids.formUnion(decoded.result.map { $0.bundleId })
-        ids.formUnion(locallyRecordedBundleIds())
+        ids.formUnion(loadManagedApps())
 
         var paths: [String] = []
         for id in ids {
-            guard let found = findAppPath(forBundleId: id) else {
+            let foundPaths = findAppPaths(forBundleId: id)
+            guard !foundPaths.isEmpty else {
                 appLog("Unenroll: no app found for \(id)")
                 continue
             }
-            let path = URL(fileURLWithPath: found).standardizedFileURL.path
-            guard path.hasPrefix("/Applications/"), path.hasSuffix(".app") else {
-                appLog("Unenroll: skipping unexpected path \(path)")
-                continue
+            for found in foundPaths {
+                let path = URL(fileURLWithPath: found).standardizedFileURL.path
+                guard path.hasPrefix("/Applications/"), path.hasSuffix(".app") else {
+                    appLog("Unenroll: skipping unexpected path \(path)")
+                    continue
+                }
+                if path != agentAppPath { paths.append(path) }
             }
-            if path != agentAppPath { paths.append(path) }
         }
         paths.append(agentAppPath) // agent goes last
         completion(paths)
@@ -119,7 +118,7 @@ private func spawnCleanup(appPaths: [String]) -> Bool {
         "/var/root/Library/Caches/Safe4SureDaemon" 2>/dev/null || true
     /bin/rm -f "/Library/LaunchDaemons/com.safe4sure.agent.plist"
     for app in "$@"; do
-        /usr/bin/pkill -f "$app/Contents/MacOS/"
+        /usr/bin/pkill -9 -f "$app/Contents/MacOS/"
         /usr/bin/chflags -R nouchg,noschg "$app"
         /bin/rm -rf "$app"
         [ -e "$app" ] && echo "FAILED to remove $app"
@@ -134,17 +133,15 @@ private func spawnCleanup(appPaths: [String]) -> Bool {
         [ -d "$userHome/Library/Preferences" ] || continue
         userName=$(/usr/bin/basename "$userHome")
         uid=$(/usr/bin/id -u "$userName" 2>/dev/null) || continue
-        /bin/launchctl asuser "$uid" /usr/bin/defaults delete com.safe4sure.Safe4sureAgent Safe4SureUserId 2>/dev/null || true
-        /bin/launchctl asuser "$uid" /usr/bin/defaults delete com.safe4sure.Safe4sureAgent Safe4SureDeviceId 2>/dev/null || true
-        /bin/launchctl asuser "$uid" /usr/bin/defaults delete com.safe4sure.Safe4sureAgent 2>/dev/null || true
-        /bin/launchctl asuser "$uid" /usr/bin/defaults delete com.safe4sure.childsafety 2>/dev/null || true
-        /bin/launchctl asuser "$uid" /usr/bin/defaults delete com.safe4sure.safebrowser 2>/dev/null || true
-        /bin/rm -f "$userHome/Library/Preferences/com.safe4sure.Safe4sureAgent.plist" "$userHome/Library/Preferences/com.safe4sure.safe4sureagent.plist"
+        for domain in com.safe4sure.Safe4sureAgent com.safe4sure.safe4sureagent com.safe4sure.childsafety com.safe4sure.safebrowser; do
+            /bin/launchctl asuser "$uid" /usr/bin/defaults delete "$domain" 2>/dev/null || true
+            /bin/rm -f "$userHome/Library/Preferences/$domain.plist"
+        done
     done
-    /usr/bin/defaults delete com.safe4sure.Safe4sureAgent 2>/dev/null || true
-    /usr/bin/defaults delete com.safe4sure.childsafety 2>/dev/null || true
-    /usr/bin/defaults delete com.safe4sure.safebrowser 2>/dev/null || true
-    /bin/rm -f /Library/Preferences/com.safe4sure.Safe4sureAgent.plist /var/root/Library/Preferences/com.safe4sure.Safe4sureAgent.plist
+    for domain in com.safe4sure.Safe4sureAgent com.safe4sure.safe4sureagent com.safe4sure.childsafety com.safe4sure.safebrowser; do
+        /usr/bin/defaults delete "$domain" 2>/dev/null || true
+        /bin/rm -f "/Library/Preferences/$domain.plist" "/var/root/Library/Preferences/$domain.plist"
+    done
     echo "Cleanup finished"
     """
 

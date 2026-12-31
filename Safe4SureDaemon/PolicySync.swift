@@ -16,8 +16,14 @@ struct BlockedAppEntry: Codable {
 }
 // method to fetch block list for device
 func fetchBlocklist(deviceSerial: String) {
-    let scheduledAppsURL = "https://iosbackend.safe4sure.ai/api/v1/mac/blockUnblock/GetTTBlockedAppsBySerialNumber/\(deviceSerial)"
-    let blockedAppsURL = "https://iosbackend.safe4sure.ai/api/v1/mac/blockUnblock/GetBlockedAppsBySerialNumber/\(deviceSerial)"
+    guard let scheduledAppsURL = ConfigurationManager.apiURL(
+        path: "mac/blockUnblock/GetTTBlockedAppsBySerialNumber/\(deviceSerial)"
+    ), let blockedAppsURL = ConfigurationManager.apiURL(
+        path: "mac/blockUnblock/GetBlockedAppsBySerialNumber/\(deviceSerial)"
+    ) else {
+        appLog("Blocklist sync failed: API URL is unavailable")
+        return
+    }
 
     fetchBlockedApps(from: scheduledAppsURL, apiName: "Scheduled blocklist") { scheduledApps in
         fetchBlockedApps(from: blockedAppsURL, apiName: "Blocklist") { blockedApps in
@@ -37,16 +43,10 @@ func fetchBlocklist(deviceSerial: String) {
 }
 
 private func fetchBlockedApps(
-    from urlString: String,
+    from url: URL,
     apiName: String,
     completion: @escaping ([BlockedAppEntry]?) -> Void
 ) {
-    guard let url = URL(string: urlString) else {
-        appLog("\(apiName): invalid URL")
-        completion(nil)
-        return
-    }
-
     var request = URLRequest(url: url)
     request.httpMethod = "GET"
     request.setValue("*/*", forHTTPHeaderField: "Accept")
@@ -147,7 +147,11 @@ func reportDeviceInfo(_ info: MacDeviceInfo) {
         return
     }
 
-    var request = URLRequest(url: URL(string: "https://iosbackend.safe4sure.ai/api/v1/ios/devices")!)
+    guard let url = ConfigurationManager.apiURL(path: "ios/devices") else {
+        appLog("Device report failed: API URL is unavailable")
+        return
+    }
+    var request = URLRequest(url: url)
     request.httpMethod = "PATCH"
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue("*/*", forHTTPHeaderField: "Accept")

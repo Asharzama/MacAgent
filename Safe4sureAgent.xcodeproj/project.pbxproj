@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		03BB75DF300E450E00B86D97 /* Safe4SureDaemon in Copy Files (2 items) */ = {isa = PBXBuildFile; fileRef = 03BB75C5300E19CE00B86D97 /* Safe4SureDaemon */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		A1B2C3D4E5F60718293A4B5C /* ConfigurationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5B /* ConfigurationManager.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -36,6 +37,7 @@
 /* Begin PBXFileReference section */
 		03BB75B1300E194F00B86D97 /* Safe4sureAgent.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Safe4sureAgent.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		03BB75C5300E19CE00B86D97 /* Safe4SureDaemon */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = Safe4SureDaemon; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1B2C3D4E5F60718293A4B5B /* ConfigurationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Safe4sureAgent/ConfigurationManager.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -101,6 +103,7 @@
 			children = (
 				03BB75B3300E194F00B86D97 /* Safe4sureAgent */,
 				03BB75C6300E19CE00B86D97 /* Safe4SureDaemon */,
+				A1B2C3D4E5F60718293A4B5B /* ConfigurationManager.swift */,
 				03BB75B2300E194F00B86D97 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -222,6 +225,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1B2C3D4E5F60718293A4B5C /* ConfigurationManager.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

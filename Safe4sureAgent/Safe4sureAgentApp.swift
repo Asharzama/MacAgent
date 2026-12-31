@@ -5,6 +5,12 @@ import os.log
 @main
 struct Safe4sureAgentApp: App {
     init() {
+        do {
+            try ConfigurationManager.loadConfiguration()
+        } catch {
+            os_log("Configuration load failed: %{public}@", error.localizedDescription)
+        }
+
         UserManager.shared.clearCachedUserInfoOnFirstLaunch()
 
         do {

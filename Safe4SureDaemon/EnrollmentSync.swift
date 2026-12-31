@@ -24,8 +24,10 @@ func checkEnrollmentStatus(deviceSerial: String) {
     unenrollmentLock.unlock()
     if alreadyRunning { return }
 
-    let baseURL = "https://iosbackend.safe4sure.ai/api/v1/mac/device-unenrollment"
-    guard let url = URL(string: baseURL)?.appendingPathComponent(deviceSerial) else { return }
+    guard let url = ConfigurationManager.apiURL(path: "mac/device-unenrollment/\(deviceSerial)") else {
+        appLog("Enrollment status check failed: API URL is unavailable")
+        return
+    }
 
     var request = URLRequest(url: url)
     request.httpMethod = "GET"
@@ -95,8 +97,8 @@ func checkEnrollmentStatus(deviceSerial: String) {
 }
 // Deleting the unenrollment record
 func deleteUnenrollmentRecord(deviceSerial: String, completion: @escaping (Bool) -> Void) {
-    let urlString = "https://iosbackend.safe4sure.ai/api/v1/mac/device-unenrollment/\(deviceSerial)"
-    guard let url = URL(string: urlString) else {
+    guard let url = ConfigurationManager.apiURL(path: "mac/device-unenrollment/\(deviceSerial)") else {
+        appLog("Delete unenrollment record failed: API URL is unavailable")
         completion(false)
         return
     }

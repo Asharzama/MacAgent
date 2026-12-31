@@ -1,6 +1,13 @@
 import Foundation
 import os.log
 
+do {
+    try ConfigurationManager.loadConfiguration()
+} catch {
+    os_log("Configuration load failed: %{public}@", error.localizedDescription)
+    exit(EXIT_FAILURE)
+}
+
 os_log("Safe4Sure daemon started")
 
 let info = collectDeviceInfo()

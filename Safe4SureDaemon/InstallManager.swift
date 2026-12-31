@@ -267,19 +267,35 @@ private func performUninstall(bundleId: String, completion: @escaping (Bool, Str
 }
 
 func findAppPath(forBundleId bundleId: String) -> String? {
+    findAppPaths(forBundleId: bundleId).first
+}
+
+func findAppPaths(forBundleId bundleId: String) -> [String] {
     let fileManager = FileManager.default
-    let searchDirs = ["/Applications", "/Applications/Utilities"]
+    let applicationsDir = "/Applications"
+    var searchDirs = [applicationsDir]
+    var appPaths: [String] = []
+
+    if let items = try? fileManager.contentsOfDirectory(atPath: applicationsDir) {
+        for item in items where !item.hasSuffix(".app") {
+            let path = "\(applicationsDir)/\(item)"
+            var isDirectory: ObjCBool = false
+            if fileManager.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue {
+                searchDirs.append(path)
+            }
+        }
+    }
 
     for dir in searchDirs {
         guard let contents = try? fileManager.contentsOfDirectory(atPath: dir) else { continue }
         for item in contents where item.hasSuffix(".app") {
             let fullPath = "\(dir)/\(item)"
             if let bundle = Bundle(path: fullPath), bundle.bundleIdentifier == bundleId {
-                return fullPath
+                appPaths.append(fullPath)
             }
         }
     }
-    return nil
+    return appPaths
 }
 
 // MARK: - Installed Version Lookup (used by enrollment-file reconcile below)
@@ -333,8 +349,14 @@ struct InstallCatalogEntry: Codable {
 // MARK: - Fetch & Reconcile
 
 func fetchAndReconcileInstalledApps(deviceSerial: String) {
-    let scheduledAppsURL = "https://iosbackend.safe4sure.ai/api/v1/mac/install/GetTTInstalledAppsBySerialNumber/\(deviceSerial)"
-    let installedAppsURL = "https://iosbackend.safe4sure.ai/api/v1/mac/install/GetInstalledAppsBySerialNumber/\(deviceSerial)"
+    guard let scheduledAppsURL = ConfigurationManager.apiURL(
+        path: "mac/install/GetTTInstalledAppsBySerialNumber/\(deviceSerial)"
+    ), let installedAppsURL = ConfigurationManager.apiURL(
+        path: "mac/install/GetInstalledAppsBySerialNumber/\(deviceSerial)"
+    ) else {
+        appLog("Install list sync failed: API URL is unavailable")
+        return
+    }
 
     fetchInstallCatalog(from: scheduledAppsURL, apiName: "Scheduled install list") { scheduledApps in
         fetchInstallCatalog(from: installedAppsURL, apiName: "Install list") { installedApps in
@@ -353,16 +375,10 @@ func fetchAndReconcileInstalledApps(deviceSerial: String) {
 }
 
 private func fetchInstallCatalog(
-    from urlString: String,
+    from url: URL,
     apiName: String,
     completion: @escaping ([InstallCatalogEntry]?) -> Void
 ) {
-    guard let url = URL(string: urlString) else {
-        appLog("\(apiName): invalid URL")
-        completion(nil)
-        return
-    }
-
     var request = URLRequest(url: url)
     request.httpMethod = "GET"
     request.setValue("*/*", forHTTPHeaderField: "Accept")
@@ -575,8 +591,14 @@ private func fetchEnrollmentFilePage(
     accumulated: [EnrollmentFileEntry],
     completion: @escaping ([EnrollmentFileEntry]) -> Void
 ) {
-    let urlString = "https://iosbackend.safe4sure.ai/api/v1/mac/enrollment-file?limit=\(limit)&offset=\(offset)"
-    guard let url = URL(string: urlString) else {
+    guard let url = ConfigurationManager.apiURL(
+        path: "mac/enrollment-file",
+        queryItems: [
+            URLQueryItem(name: "limit", value: String(limit)),
+            URLQueryItem(name: "offset", value: String(offset))
+        ]
+    ) else {
+        appLog("Enrollment file fetch failed: API URL is unavailable")
         completion(accumulated)
         return
     }

@@ -1,4 +1,5 @@
 import Foundation
+import os.log
 
 struct DeviceDetailsResponse: Codable {
     let status: String
@@ -59,8 +60,10 @@ final class UserManager {
             return
         }
 
-        guard let url = URL(string:
-            "https://iosbackend.safe4sure.ai/api/v1/ios/devices/serialnumber/\(serialNumber)") else {
+        guard let url = ConfigurationManager.apiURL(
+            path: "ios/devices/serialnumber/\(serialNumber)"
+        ) else {
+            os_log("Failed to construct user info URL from configuration")
             completion(nil)
             return
         }
